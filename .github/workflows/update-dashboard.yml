@@ -1,0 +1,62 @@
+# Refreshes the US Macro Dashboard every weekday evening and publishes it with GitHub Pages.
+# Needs, in the same repository: US_Macro_Dashboard_v11.html and update_data.py.
+# One-time setting: Settings > Pages > Build and deployment > Source: GitHub Actions.
+name: Update dashboard data
+
+on:
+  schedule:
+    # 23:30 UTC = 6:30 PM New York in winter (7:30 PM in summer), Monday to Friday
+    - cron: '30 23 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: 'Also pull about 2 years of daily futures closes (use on the first run)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # save the archive back to the repository
+  pages: write      # publish the page
+  id-token: write   # required by GitHub Pages
+
+concurrency:
+  group: update-dashboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download data and build the page
+        run: |
+          if [ "${{ github.event.inputs.backfill }}" = "true" ]; then EXTRA="--backfill-curves"; else EXTRA=""; fi
+          python update_data.py --quiet --single-file index.html $EXTRA
+
+      - name: Save the archive to the repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add archive dashboard_data.js index.html US_Macro_Dashboard_share.html
+          if git diff --cached --quiet; then echo "No changes"; else git commit -m "Data update $(date -u +%Y-%m-%d)" && git push; fi
+
+      - name: Prepare the site
+        run: |
+          mkdir -p _site
+          cp index.html US_Macro_Dashboard_share.html dashboard_data.js _site/
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4
