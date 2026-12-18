@@ -95,16 +95,36 @@ def ensure(path):
     return path
 
 
-def http_get(url, tries=3, timeout=40):
+HOST_FAILS = {}   # consecutive failed downloads per site
+HOST_GIVE_UP = 4  # after this many in a row, skip that site for the rest of the run
+
+
+class SiteSkipped(Exception):
+    pass
+
+
+def http_get(url, tries=3, timeout=25):
+    host = urllib.parse.urlsplit(url).netloc
+    if HOST_FAILS.get(host, 0) >= HOST_GIVE_UP:
+        raise SiteSkipped(f'{host} failed {HOST_GIVE_UP} times in a row this run; using the archive')
     last = None
     for k in range(tries):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept': '*/*'})
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
-        except Exception as e:  # network errors, 4xx/5xx
+                data = r.read()
+            HOST_FAILS[host] = 0
+            return data
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (401, 403, 404):  # a refusal or a missing contract won't change on a retry
+                break
+            time.sleep(1.5 * (k + 1))
+        except Exception as e:  # time-outs and other network errors
             last = e
             time.sleep(1.5 * (k + 1))
+    if not isinstance(last, urllib.error.HTTPError) or last.code != 404:
+        HOST_FAILS[host] = HOST_FAILS.get(host, 0) + 1
     raise last
 
 
@@ -695,6 +715,10 @@ def main():
     ap.add_argument('--template', metavar='HTML', default='US_Macro_Dashboard_v11.html', help='dashboard file to build the one-file version from')
     ap.add_argument('--quiet', action='store_true', help='used by scheduled runs (no pause at the end of the .bat)')
     a = ap.parse_args()
+    try:
+        sys.stdout.reconfigure(line_buffering=True)  # show progress live in GitHub's log
+    except Exception:
+        pass
 
     print(f'US Macro Dashboard updater, {TODAY.isoformat()}' + (' (offline)' if a.offline else ''))
     ensure(ARCH)
