@@ -38,6 +38,9 @@ jobs:
           python-version: '3.12'
 
       - name: Download data and build the page
+        env:
+          # Settings > Secrets and variables > Actions > New repository secret, name FRED_API_KEY
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: |
           if [ "${{ github.event.inputs.backfill }}" = "true" ]; then EXTRA="--backfill-curves"; else EXTRA=""; fi
           python update_data.py --quiet --single-file index.html $EXTRA
