@@ -4,7 +4,8 @@ US Macro Dashboard: data updater and archiver.
 
 What it does, every time you run it:
   1. Downloads full histories from official, keyless sources:
-       - FRED (St. Louis Fed) CSV for ~45 series (BLS, BEA, Census, Fed, EIA, Freddie Mac, ICE BofA)
+       - FRED (St. Louis Fed) for ~45 series (BLS, BEA, Census, Fed, EIA, Freddie Mac, ICE BofA):
+         through its API when FRED_API_KEY is set (needed on GitHub), else the keyless CSV page
        - Treasury Fiscal Data API (Monthly Treasury Statement table 1, Debt to the Penny)
        - Daily crude oil and natural gas futures closes per contract month (Yahoo Finance; unofficial)
   2. Archives them in ./archive:
@@ -76,6 +77,9 @@ FRED = [
     'FYFSD', 'FYFSGDA188S',
 ]
 FRED_START = '1990-01-01'
+# Free key from https://fred.stlouisfed.org/docs/api/api_key.html. With it, FRED is read through its API;
+# without it, through the keyless CSV page (fine from a home PC, but it times out from GitHub's servers).
+FRED_API_KEY = os.environ.get('FRED_API_KEY', '').strip()
 TREASURY = 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service'
 MONTH_CODES = 'FGHJKMNQUVXZ'
 MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -176,6 +180,21 @@ def write_series(sid, ser):
             w.writerow([d.isoformat(), '' if v is None else repr(v)])
 
 
+def parse_fred_json(data):
+    obs = json.loads(data).get('observations') or []
+    out = {}
+    for o in obs:
+        try:
+            d = dt.date.fromisoformat(o['date'][:10])
+        except (KeyError, ValueError):
+            continue
+        v = str(o.get('value', '')).strip()
+        out[d] = None if v in ('.', '', 'NA') else float(v)
+    if not out:
+        raise ValueError('no observations')
+    return out
+
+
 def parse_fred_csv(data):
     text = data.decode('utf-8-sig')
     rows = list(csv.reader(io.StringIO(text)))
@@ -203,10 +222,15 @@ def update_fred(offline):
         if offline:
             data[sid] = old
             continue
-        url = 'https://fred.stlouisfed.org/graph/fredgraph.csv?' + urllib.parse.urlencode({'id': sid, 'cosd': FRED_START})
         try:
-            raw = http_get(url)
-            new = parse_fred_csv(raw)
+            if FRED_API_KEY:
+                # Official API: answers cloud servers such as GitHub's, which the CSV page often ignores
+                url = 'https://api.stlouisfed.org/fred/series/observations?' + urllib.parse.urlencode(
+                    {'series_id': sid, 'observation_start': FRED_START, 'file_type': 'json', 'api_key': FRED_API_KEY})
+                new = parse_fred_json(http_get(url, timeout=40))
+            else:
+                url = 'https://fred.stlouisfed.org/graph/fredgraph.csv?' + urllib.parse.urlencode({'id': sid, 'cosd': FRED_START})
+                new = parse_fred_csv(http_get(url))
             nrev = log_revisions(sid, old, new)
             merged = dict(old)
             # New download wins; a blank in the new file never erases a value already archived,
@@ -219,7 +243,7 @@ def update_fred(offline):
         except Exception as e:
             data[sid] = old
             log('FRED', sid, 'FAILED', f'{type(e).__name__}: {e}; using archive ({len(old)} obs)')
-        time.sleep(0.3)
+        time.sleep(0.6 if FRED_API_KEY else 0.3)  # the API allows 120 requests a minute
     return data
 
 
